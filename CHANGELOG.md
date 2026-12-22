@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.2
 
 ### Fixed
 
@@ -60,8 +60,7 @@
   to 3 only and not the listening socket.  `ci/blocking.sh` and
   `ci/pam.sh` run with the helper off and on, the Blocking workflow holds
   the module to "blocks" with it off and to "does-not-block" with it on,
-  and
-  `ci/pam.sh` checks that the password is in no log, the debug log
+  and `ci/pam.sh` checks that the password is in no log, the debug log
   included.  The A/UBSan and Valgrind workflows run both ways and
   `ci/helper.sh`, and Valgrind checks that every helper of the
   `ci/pam.sh` run left a log with a summary.
