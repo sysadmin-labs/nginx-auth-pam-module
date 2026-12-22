@@ -21,6 +21,18 @@
   goes through the A/UBSan and Valgrind workflows, which had never seen
   the path behind a successful `pam_authenticate()` before.  The user and
   `/etc/pam.d/nginx-pamtest` exist for the length of the run only.
+- CI: `ci/blocking.sh` and the Blocking workflow measure what a slow PAM
+  stack does to the rest of a worker.  With one worker and a stack that
+  takes two seconds, a `return 200` in another location waited 1943 to
+  1968 ms on Rocky Linux 9, in every one of 13 runs, and 1495 to 1501 ms
+  after the client of the login had already hung up; two logins at once
+  took 2 and 4 seconds.  `pam_unix` refusing a wrong password held it
+  for 1.3 to 2.8 seconds, and a request for a directory went through PAM
+  twice.
+  The workflow expects the blocking, `BLOCKING_EXPECT=blocks`, and fails
+  when the measurement says otherwise in either direction; the change
+  that takes PAM off the event loop turns the expectation round in the
+  same commit.
 
 ## 1.6.1
 

@@ -1,0 +1,52 @@
+name: Blocking
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    - cron: '29 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  blocking:
+    name: one worker behind a slow PAM stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # pam_authenticate() runs in the worker, and while a worker waits for
+    # PAM it serves nothing else, not even a location that never asks PAM
+    # anything.  ci/blocking.sh measures how long a second, unrelated
+    # request waits behind a login whose PAM stack sleeps, and how long
+    # behind pam_unix's own wait after a wrong password, and prints the
+    # numbers into the job summary.
+    #
+    # BLOCKING_EXPECT is what the module does today, and the job fails when
+    # the measurement says otherwise, in either direction.  It stays
+    # "blocks" until PAM is taken off the event loop; the change that does
+    # that turns it to "does-not-block" in the same commit, and from then
+    # on this job holds the module to it.
+    env:
+      BLOCKING_EXPECT: blocks
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup
+        with:
+          test-nginx: 'false'
+
+      - name: Build nginx
+        run: |
+          . .github/versions.env
+          ci/build.sh "$NGINX_VERSION" "$HOME/nginx"
+
+      - name: Measure a worker behind a slow PAM stack
+        # root, to write the service files under /etc/pam.d; env(1) rather
+        # than sudo -E, for the same reason as in ci/apt-get.sh
+        run: |
+          sudo env BLOCKING_EXPECT="$BLOCKING_EXPECT" \
+            GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" \
+            ci/blocking.sh "$HOME/nginx/sbin/nginx"

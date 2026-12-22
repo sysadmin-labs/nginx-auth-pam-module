@@ -7,6 +7,7 @@
 [![Valgrind][valgrind-badge]][valgrind-link]
 [![Reload][reload-badge]][reload-link]
 [![PAM][pam-badge]][pam-link]
+[![Blocking][blocking-badge]][blocking-link]
 [![FreeBSD][freebsd-badge]][freebsd-link]
 
 [build-test-badge]: https://github.com/sysadmin-labs/nginx-auth-pam-module/actions/workflows/build-test.yml/badge.svg
@@ -23,6 +24,8 @@
 [reload-link]: https://github.com/sysadmin-labs/nginx-auth-pam-module/actions/workflows/reload.yml
 [pam-badge]: https://github.com/sysadmin-labs/nginx-auth-pam-module/actions/workflows/pam.yml/badge.svg
 [pam-link]: https://github.com/sysadmin-labs/nginx-auth-pam-module/actions/workflows/pam.yml
+[blocking-badge]: https://github.com/sysadmin-labs/nginx-auth-pam-module/actions/workflows/blocking.yml/badge.svg
+[blocking-link]: https://github.com/sysadmin-labs/nginx-auth-pam-module/actions/workflows/blocking.yml
 [freebsd-badge]: https://github.com/sysadmin-labs/nginx-auth-pam-module/actions/workflows/freebsd.yml/badge.svg
 [freebsd-link]: https://github.com/sysadmin-labs/nginx-auth-pam-module/actions/workflows/freebsd.yml
 
@@ -59,6 +62,14 @@ location /private/ {
 `/etc/pam.d/nginx` decides what counts as a valid account. nginx normally
 runs unprivileged, so a stack that reads `/etc/shadow` will not work
 without help; `pam_unix` through a helper, LDAP or Kerberos will.
+
+PAM runs in the worker, and a worker that waits for PAM serves nothing
+else meanwhile. A stack that asks a slow server holds every other request
+of that worker for as long, and so does `pam_unix` after a wrong password:
+it waits about two seconds before it answers, unless it is given
+`nodelay`. A request for a directory is authenticated twice, once for the
+directory and once more for its index file. `ci/blocking.sh` measures all
+three.
 
 ## Directives
 
@@ -107,18 +118,23 @@ and an account on the machine running it. It asks what nginx accepts, and
 that a request without credentials is refused with this module's realm in
 the challenge.
 
-`ci/pam.sh` does need both, and has to run as root:
+Two more scripts need a PAM service of their own, `ci/pam.sh` an account
+as well, and both have to run as root:
 
 ```sh
 sudo ci/pam.sh /tmp/nginx-test/sbin/nginx
+sudo ci/blocking.sh /tmp/nginx-test/sbin/nginx
 ```
 
-It logs a user in and checks that a wrong password, an unknown user, a
-locked account, an expired account and a password that has to be changed
-are refused. For that it creates a user `ngxpamtest` and the service
-`/etc/pam.d/nginx-pamtest`, refuses to touch either if it did not create
-it itself, and removes both again when it ends. Nothing else on the
-machine is changed.
+`ci/pam.sh` logs a user in and checks that a wrong password, an unknown
+user, a locked account, an expired account and a password that has to be
+changed are refused. `ci/blocking.sh` measures how long an unrelated
+request waits behind a slow PAM stack in a single worker. Between them
+they create a user `ngxpamtest` and the services
+`/etc/pam.d/nginx-pamtest`, `nginx-slowtest` and `nginx-slowtest-unix`,
+refuse to touch any of them that they did not create themselves, and
+remove all of it again when they end. Nothing else on the machine is
+changed.
 
 ## License
 
