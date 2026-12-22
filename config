@@ -1,5 +1,16 @@
 ngx_addon_name=ngx_http_auth_pam_module
 
+# the helper process closes what it inherited; without closefrom() it
+# walks the descriptor limit instead
+ngx_feature="closefrom()"
+ngx_feature_name="NGX_HTTP_AUTH_PAM_HAVE_CLOSEFROM"
+ngx_feature_run=no
+ngx_feature_incs="#include <unistd.h>"
+ngx_feature_path=
+ngx_feature_libs=
+ngx_feature_test="closefrom(3);"
+. auto/feature
+
 ngx_module_type=HTTP
 ngx_module_name=ngx_http_auth_pam_module
 ngx_module_incs=

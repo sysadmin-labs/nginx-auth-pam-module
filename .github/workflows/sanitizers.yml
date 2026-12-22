@@ -77,12 +77,30 @@ jobs:
         # options handed over through env(1), which sudo would drop.  A
         # report written by root is readable by root alone, so sanlog/ is
         # handed back before the findings step reads it, also when the
-        # run failed.
+        # run failed.  Once in the worker and once through the helper
+        # process, which is the worker's own code after a fork and reports
+        # to the same log_path under its own pid.
+        run: |
+          set -o pipefail
+          rc=0
+          for helper in off on; do
+            sudo env ASAN_OPTIONS="$ASAN_OPTIONS" UBSAN_OPTIONS="$UBSAN_OPTIONS" \
+              PAM_HELPER="$helper" \
+              ci/pam.sh "$HOME/nginx/sbin/nginx" 2>&1 | tee -a sanitizer.log ||
+              rc=$?
+          done
+          sudo chown -R "$(id -u):$(id -g)" sanlog
+          exit "$rc"
+
+      - name: The helper process under the sanitizers when a stack hangs
+        # The paths no successful login walks: the deadline, the full
+        # queue, the abandoned login, a helper that went away, and the
+        # helper's exit on reload and stop.
         run: |
           set -o pipefail
           rc=0
           sudo env ASAN_OPTIONS="$ASAN_OPTIONS" UBSAN_OPTIONS="$UBSAN_OPTIONS" \
-            ci/pam.sh "$HOME/nginx/sbin/nginx" 2>&1 | tee -a sanitizer.log ||
+            ci/helper.sh "$HOME/nginx/sbin/nginx" 2>&1 | tee -a sanitizer.log ||
             rc=$?
           sudo chown -R "$(id -u):$(id -g)" sanlog
           exit "$rc"

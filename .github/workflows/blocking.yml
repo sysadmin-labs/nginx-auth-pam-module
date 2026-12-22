@@ -13,23 +13,34 @@ permissions:
 
 jobs:
   blocking:
-    name: one worker behind a slow PAM stack
+    name: one worker behind a slow PAM stack, auth_pam_helper ${{ matrix.helper }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # pam_authenticate() runs in the worker, and while a worker waits for
-    # PAM it serves nothing else, not even a location that never asks PAM
-    # anything.  ci/blocking.sh measures how long a second, unrelated
-    # request waits behind a login whose PAM stack sleeps, and how long
-    # behind pam_unix's own wait after a wrong password, and prints the
-    # numbers into the job summary.
+    # ci/blocking.sh measures how long a second, unrelated request waits
+    # behind a login whose PAM stack sleeps, and how long behind pam_unix's
+    # own wait after a wrong password, and prints the numbers into the job
+    # summary.  It also counts how often a request for a directory enters
+    # the PAM stack: once, not again after the redirect to its index file.
     #
-    # BLOCKING_EXPECT is what the module does today, and the job fails when
-    # the measurement says otherwise, in either direction.  It stays
-    # "blocks" until PAM is taken off the event loop; the change that does
-    # that turns it to "does-not-block" in the same commit, and from then
-    # on this job holds the module to it.
+    # Both ways of asking PAM are measured, and each is held to what it
+    # does.  With auth_pam_helper off, pam_authenticate() runs in the
+    # worker, and while it waits for PAM the worker serves nothing else,
+    # not even a location that never asks PAM anything: that is "blocks",
+    # and the job fails if it ever stops being true without the README
+    # being told.  With the helper on, the worker hands the login to its
+    # helper process and goes on: that is "does-not-block", and the job
+    # fails as soon as one request waits behind a login again.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - helper: 'off'
+            expect: blocks
+          - helper: 'on'
+            expect: does-not-block
     env:
-      BLOCKING_EXPECT: blocks
+      BLOCKING_HELPER: ${{ matrix.helper }}
+      BLOCKING_EXPECT: ${{ matrix.expect }}
 
     steps:
       - uses: actions/checkout@v7
@@ -48,5 +59,6 @@ jobs:
         # than sudo -E, for the same reason as in ci/apt-get.sh
         run: |
           sudo env BLOCKING_EXPECT="$BLOCKING_EXPECT" \
+            BLOCKING_HELPER="$BLOCKING_HELPER" \
             GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" \
             ci/blocking.sh "$HOME/nginx/sbin/nginx"

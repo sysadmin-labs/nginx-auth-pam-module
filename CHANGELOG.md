@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- README: `auth_pam_set_pam_env` was said to pass seven variables,
+  `REMOTE_ADDR` to `REQUEST_URI`.  It passes two, `REQUEST` with the
+  request line and `HOST` with the `Host` header, and has never passed
+  more; the client's address goes to PAM as `PAM_RHOST` either way.  The
+  realm was said to take variables, which it does not.
+
 - A request for a directory went through PAM twice.  The index module
   turns `/dir/` into `/dir/index.html` by an internal redirect, the access
   phase runs again, and nginx clears every module's request context on
@@ -28,6 +34,37 @@
   down together.
 
 ### Added
+
+- `auth_pam_helper on` asks PAM in a helper process instead of in the
+  worker, so that a slow PAM stack no longer holds every other request of
+  that worker.  Each worker starts one helper, a fork of itself in a
+  session of its own that keeps nothing open but its socket and the
+  error log, and hands it one login after another; the access phase
+  waits for the answer without blocking.  `auth_pam_timeout`, 10 s by
+  default, answers a login 503 when the helper has not answered in time
+  and kills a helper that has worked on one login for as long, together
+  with what its PAM stack started, `pam_exec`'s own session included on
+  Linux.  `auth_pam_queue`, 32 by default, answers 503 at once when that
+  many logins are waiting already.  A helper that fails again and again
+  is started again after a pause that grows from one to 30 seconds.  On
+  reload and stop the helper leaves with its worker.  Off by default:
+  without it the module asks PAM in the worker as before.  Measured with
+  a stack that takes two seconds and one worker, `/alive` beside a login
+  answered after 1953 to 1964 ms without the helper and after 1 ms with
+  it.
+- CI: `ci/helper.sh` and a second job of the PAM workflow hang a PAM
+  stack past `auth_pam_timeout`, fill the queue, hang up, kill the
+  helper and its worker from outside and reload and stop nginx in the
+  middle of a login, and check the answer and that no process is left
+  behind each time; they also check that the helper holds descriptors 0
+  to 3 only and not the listening socket.  `ci/blocking.sh` and
+  `ci/pam.sh` run with the helper off and on, the Blocking workflow holds
+  the module to "blocks" with it off and to "does-not-block" with it on,
+  and
+  `ci/pam.sh` checks that the password is in no log, the debug log
+  included.  The A/UBSan and Valgrind workflows run both ways and
+  `ci/helper.sh`, and Valgrind checks that every helper of the
+  `ci/pam.sh` run left a log with a summary.
 
 - CI: `ci/pam.sh` and the PAM workflow log a real account in through a
   PAM service of their own, `pam_unix` and nothing else, and check that

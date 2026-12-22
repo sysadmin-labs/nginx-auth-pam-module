@@ -5,6 +5,7 @@
 # usage: ci/blocking.sh <nginx binary>
 #
 #     BLOCKING_EXPECT  blocks (the default) or does-not-block
+#     BLOCKING_HELPER  off (the default) or on, for auth_pam_helper
 #     BLOCKING_DELAY   seconds the slow stack takes, 2 by default
 #     BLOCKING_RUNS    how often each measurement is taken, 5
 #     BLOCKING_PORT    nginx, 18590 by default
@@ -19,23 +20,26 @@
 # then asks /alive.  The time /alive takes is the number this is about.
 # A fourth, /hop/, only passes a request on from one service to the other.
 #
-# pam_authenticate() runs in the worker and does not return before every
-# module of the stack has, so today /alive waits until the login is
-# through.  That is what BLOCKING_EXPECT=blocks says, and the run fails
-# if /alive comes back quickly: the measurement then no longer describes
-# the module, and whoever changed that has to change the expectation with
-# it.  Once PAM runs somewhere else the workflow sets does-not-block, and
-# the same run then fails on a worker that stalls again.
+# pam_authenticate() does not return before every module of the stack
+# has.  Run in the worker, as it is with auth_pam_helper off, /alive waits
+# until the login is through.  That is what BLOCKING_EXPECT=blocks says,
+# and the run fails if /alive comes back quickly: the measurement then no
+# longer describes the module, and whoever changed that has to change the
+# expectation with it.  With the helper on, PAM runs in a process of its
+# own and the workflow expects does-not-block; the same run then fails on
+# a worker that stalls again.
 #
 # The verdict per run is drawn at half the delay.  /alive takes a few
 # milliseconds when nothing is in its way and most of a whole delay when
 # something is, so a slow machine does not move one outcome into the
 # other.
 #
-# The /unix/ case carries no verdict, it only measures: pam_unix waits
-# about two seconds after a failed attempt unless it is told nodelay, and
-# that wait is spent in the same call.  So a stock stack and nothing more
-# than a mistyped password is enough to hold the worker.
+# pam_unix waits about two seconds after a failed attempt unless it is
+# told nodelay, and that wait is spent in the same call.  So a stock stack
+# and nothing more than a mistyped password is enough to hold a worker
+# that runs PAM itself.  With BLOCKING_EXPECT=blocks the /unix/ case only
+# measures, the delay is random and part of it may fall before /alive is
+# asked; with does-not-block it carries a verdict like the slow stack.
 #
 # Has to run as root, to write the two service files.  What it changes on
 # the machine is those two and nothing else:
@@ -60,6 +64,7 @@ PORT=${BLOCKING_PORT:-18590}
 DELAY=${BLOCKING_DELAY:-2}
 RUNS=${BLOCKING_RUNS:-5}
 EXPECT=${BLOCKING_EXPECT:-blocks}
+HELPER=${BLOCKING_HELPER:-off}
 
 SLOW=nginx-slowtest
 UNIX=nginx-slowtest-unix
@@ -70,6 +75,14 @@ blocks|does-not-block) ;;
 *)
 	echo "ci/blocking.sh: BLOCKING_EXPECT is blocks or does-not-block," >&2
 	echo "ci/blocking.sh: not \"$EXPECT\"" >&2
+	exit 2
+	;;
+esac
+
+case $HELPER in
+on|off) ;;
+*)
+	echo "ci/blocking.sh: BLOCKING_HELPER is on or off, not \"$HELPER\"" >&2
 	exit 2
 	;;
 esac
@@ -165,6 +178,7 @@ error_log $WORK/logs/error.log info;
 events { worker_connections 64; }
 http {
     access_log off;
+    auth_pam_helper $HELPER;
     client_body_temp_path $WORK/tmp/cb;
     proxy_temp_path $WORK/tmp/px;
     fastcgi_temp_path $WORK/tmp/fc;
@@ -267,7 +281,7 @@ note() {
 
 summary=$WORK/summary.md
 {
-	echo "### PAM: one worker, a PAM stack that takes ${DELAY} s"
+	echo "### PAM: one worker, a PAM stack that takes ${DELAY} s, auth_pam_helper $HELPER"
 	echo
 	echo "Expected: $EXPECT"
 	echo
@@ -396,6 +410,7 @@ if [ "${n:-0}" != 2 ]; then
 fi
 
 echo "--- /alive while pam_unix waits after a wrong password ---"
+unix_blocked=0
 i=1
 while [ "$i" -le "$RUNS" ]; do
 	rm -f "$ENTERED"
@@ -415,6 +430,9 @@ while [ "$i" -le "$RUNS" ]; do
 	fi
 	echo "  run $i: /alive $t ms, the refusal $(ms "${res#* }") ms"
 	row "/alive during a refused pam_unix login, run $i" "$t"
+	if [ "$t" -gt "$half" ]; then
+		unix_blocked=$((unix_blocked + 1))
+	fi
 	i=$((i + 1))
 done
 
@@ -437,6 +455,9 @@ blocks)
 does-not-block)
 	if [ "$free" -ne "$RUNS" ]; then
 		note "expected no run to block, $blocked did"
+	fi
+	if [ "$unix_blocked" -ne 0 ]; then
+		note "expected no refused pam_unix login to block, $unix_blocked did"
 	fi
 	;;
 esac

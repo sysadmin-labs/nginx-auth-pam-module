@@ -11,7 +11,9 @@
 #
 # usage: ci/pam.sh <nginx binary>
 #
-#     PAM_PORT   port nginx listens on, 18580 by default
+#     PAM_PORT     port nginx listens on, 18580 by default
+#     PAM_HELPER   off (the default) to ask PAM in the worker, on to ask it
+#                  through the helper process, auth_pam_helper
 #
 # Set PAM_LOAD_MODULE to the path of ngx_http_auth_pam_module.so to test a
 # loadable build, and PAM_WRAPPER to a command nginx is started under, such
@@ -39,6 +41,15 @@ NGINX=${1:?path to the nginx binary missing}
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 WORK=${CI_WORK:-$SRC/ci-work}/pam
 PORT=${PAM_PORT:-18580}
+HELPER=${PAM_HELPER:-off}
+
+case $HELPER in
+on|off) ;;
+*)
+	echo "ci/pam.sh: PAM_HELPER is on or off, not \"$HELPER\"" >&2
+	exit 2
+	;;
+esac
 
 USER_NAME=ngxpamtest
 USER_GECOS="nginx-auth-pam-module ci/pam.sh"
@@ -149,6 +160,10 @@ fi
 
 # Not a return in the protected location: that runs in the rewrite phase,
 # before the access phase this module sits in.
+#
+# A second log at debug level, so that the check for the password at the
+# end reads everything the module and nginx can write, not only what an
+# info level lets through.
 cat > "$WORK/conf/nginx.conf" <<EOF
 $ngx_load
 user root $(id -gn);
@@ -157,9 +172,11 @@ master_process on;
 worker_processes 1;
 pid $WORK/logs/nginx.pid;
 error_log $WORK/logs/error.log info;
+error_log $WORK/logs/debug.log debug;
 events { worker_connections 64; }
 http {
     access_log off;
+    auth_pam_helper $HELPER;
     client_body_temp_path $WORK/tmp/cb;
     proxy_temp_path $WORK/tmp/px;
     fastcgi_temp_path $WORK/tmp/fc;
@@ -184,6 +201,7 @@ EOF
 
 "$NGINX" -t -c "$WORK/conf/nginx.conf" -p "$WORK" > "$WORK/out/t.log" 2>&1 ||
 	{ cat "$WORK/out/t.log"; exit 1; }
+started=$(date +%s)
 # the wrapper is meant to be split into a command and its options
 # shellcheck disable=SC2086
 ${PAM_WRAPPER:-} "$NGINX" -c "$WORK/conf/nginx.conf" -p "$WORK"
@@ -289,6 +307,37 @@ chage -d "$(date +%Y-%m-%d)" "$USER_NAME"
 
 echo "--- and the account restored lets the right password in again ---"
 let_in
+
+if [ "$HELPER" = on ]; then
+	echo "--- the helper answered, not the worker ---"
+	if grep -q 'PAM helper [0-9]* started' "$WORK/logs/error.log"; then
+		echo "  $(grep -o 'PAM helper [0-9]* started' "$WORK/logs/error.log" | head -1)"
+	else
+		note "auth_pam_helper is on and no helper said it started"
+	fi
+fi
+
+echo "--- the password is in no log ---"
+# The plain password, which is also part of the wrong one the second case
+# sends.  nginx's own debug log carries the Authorization header as the
+# client sent it, base64 and all; that is nginx's and not this module's,
+# and it is why a debug log is no place for a server with real users.
+if grep -rlF "$PASSWORD" "$WORK/logs" > "$WORK/out/leak" 2>/dev/null; then
+	note "the password is in $(tr '\n' ' ' < "$WORK/out/leak")"
+else
+	echo "  not in $(find "$WORK/logs" -name '*.log' | wc -l | tr -d ' ') log files, debug level included"
+fi
+if command -v journalctl > /dev/null 2>&1 &&
+	journalctl -q --since "@$started" > "$WORK/out/journal" 2>/dev/null
+then
+	if grep -qF "$PASSWORD" "$WORK/out/journal"; then
+		note "the password is in the journal"
+	else
+		echo "  not in the journal either, $(wc -l < "$WORK/out/journal" | tr -d ' ') lines since the start"
+	fi
+else
+	echo "  the journal is not readable here, not looked at"
+fi
 
 echo "--- nothing in the error log that should not be there ---"
 if grep -E '\[alert\]|\[emerg\]|exited on signal' "$WORK/logs/error.log"; then

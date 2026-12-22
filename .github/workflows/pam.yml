@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   pam:
-    name: a real account through a real PAM stack
+    name: a real account through a real PAM stack, auth_pam_helper ${{ matrix.helper }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # t/ says which configurations are accepted and that a request without
@@ -22,7 +22,15 @@ jobs:
     # has locked or expired stays out, needs a user and a PAM service.
     # ci/pam.sh makes a user and /etc/pam.d/nginx-pamtest for the length of
     # the run and removes both again; the runner is thrown away afterwards
-    # in any case.
+    # in any case.  Once with PAM asked in the worker and once through the
+    # helper process: the answers have to be the same, and the password
+    # must not turn up in any log, the debug log included.
+    strategy:
+      fail-fast: false
+      matrix:
+        helper: ['off', 'on']
+    env:
+      PAM_HELPER: ${{ matrix.helper }}
 
     steps:
       - uses: actions/checkout@v7
@@ -38,4 +46,33 @@ jobs:
 
       - name: Log in, and be locked out
         # root, because pam_unix reads /etc/shadow
-        run: sudo ci/pam.sh "$HOME/nginx/sbin/nginx"
+        run: |
+          sudo env PAM_HELPER="$PAM_HELPER" \
+            ci/pam.sh "$HOME/nginx/sbin/nginx"
+
+  helper:
+    name: the PAM helper process when a stack hangs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # ci/helper.sh: what the helper keeps open, and what happens when a PAM
+    # stack hangs past auth_pam_timeout, when the queue is full, when the
+    # client hangs up, when the helper or its worker is killed from
+    # outside, and when nginx reloads or stops in the middle of a login.
+    # It writes three service files /etc/pam.d/nginx-helpertest-* for the
+    # length of the run and removes them again.
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup
+        with:
+          test-nginx: 'false'
+
+      - name: Build nginx
+        run: |
+          . .github/versions.env
+          ci/build.sh "$NGINX_VERSION" "$HOME/nginx"
+
+      - name: Hang, overflow, hang up, kill, reload and stop
+        # root, to write the service files under /etc/pam.d
+        run: sudo ci/helper.sh "$HOME/nginx/sbin/nginx"

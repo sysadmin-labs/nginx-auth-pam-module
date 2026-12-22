@@ -46,28 +46,69 @@ jobs:
         # process gets a log of its own, and only the errors valgrind
         # counts are asked for: definite and indirect leaks besides the
         # memory errors, so that the summary of each log says it.
+        #
+        # Once in the worker and once through the helper process.  The
+        # helper is a fork without an exec, which valgrind follows by
+        # itself, into a log named after the helper's pid; there is no
+        # exec for --trace-children to follow, and the programs the PAM
+        # stack runs, unix_chkpwd among them, are not this module's code.
         run: |
-          mkdir -p vglog
           rc=0
-          sudo env PAM_WRAPPER="valgrind --leak-check=full \
+          for helper in off on; do
+            mkdir -p "vglog/$helper"
+            sudo env PAM_HELPER="$helper" CI_WORK="$PWD/ci-work/$helper" \
+              PAM_WRAPPER="valgrind --leak-check=full \
+              --errors-for-leak-kinds=definite,indirect \
+              --suppressions=$GITHUB_WORKSPACE/valgrind.suppress \
+              --log-file=$GITHUB_WORKSPACE/vglog/$helper/vg.%p" \
+              ci/pam.sh "$HOME/nginx/sbin/nginx" || rc=$?
+          done
+          sudo chown -R "$(id -u):$(id -g)" vglog ci-work
+          exit "$rc"
+
+      - name: The helper process under valgrind when a stack hangs
+        # ci/helper.sh kills most of its helpers on purpose, and a process
+        # killed with SIGKILL leaves a log without a summary.  The one that
+        # leaves by itself, when its worker was killed, has one, and so do
+        # the master and the workers; the step below counts them all.
+        run: |
+          mkdir -p vglog/helper
+          rc=0
+          sudo env CI_WORK="$PWD/ci-work/helper" HELPER_SLACK=10 \
+            PAM_WRAPPER="valgrind --leak-check=full \
             --errors-for-leak-kinds=definite,indirect \
             --suppressions=$GITHUB_WORKSPACE/valgrind.suppress \
-            --log-file=$GITHUB_WORKSPACE/vglog/vg.%p" \
-            ci/pam.sh "$HOME/nginx/sbin/nginx" || rc=$?
-          sudo chown -R "$(id -u):$(id -g)" vglog
+            --log-file=$GITHUB_WORKSPACE/vglog/helper/vg.%p" \
+            ci/helper.sh "$HOME/nginx/sbin/nginx" || rc=$?
+          sudo chown -R "$(id -u):$(id -g)" vglog ci-work
           exit "$rc"
 
       - name: No findings allowed
         run: |
           # no summary at all means valgrind never looked, which is not
           # the same as valgrind finding nothing
-          if ! grep -q 'ERROR SUMMARY' vglog/* 2>/dev/null; then
+          if ! grep -q 'ERROR SUMMARY' vglog/*/* 2>/dev/null; then
             echo "there is no valgrind summary under vglog/" >&2
             exit 1
           fi
-          if grep -lE 'ERROR SUMMARY: [1-9]' vglog/* 2>/dev/null; then
-            cat vglog/* >&2
-            echo "valgrind reported errors under ci/pam.sh, see above" >&2
+          # and the helper has to have been looked at too: every helper
+          # the error log names has a log of its own, with a summary
+          helpers=$(grep -ho 'PAM helper [0-9]* started' ci-work/on/pam/logs/error.log |
+            cut -d' ' -f3)
+          if [ -z "$helpers" ]; then
+            echo "ci/pam.sh with the helper on names no helper in its log" >&2
+            exit 1
+          fi
+          for pid in $helpers; do
+            if ! grep -q 'ERROR SUMMARY' "vglog/on/vg.$pid" 2>/dev/null; then
+              echo "helper $pid has no valgrind summary in vglog/on/vg.$pid" >&2
+              exit 1
+            fi
+            echo "helper $pid: $(grep -o 'ERROR SUMMARY: [0-9]* errors' "vglog/on/vg.$pid")"
+          done
+          if grep -lE 'ERROR SUMMARY: [1-9]' vglog/*/* 2>/dev/null; then
+            cat vglog/*/* >&2
+            echo "valgrind reported errors, see above" >&2
             exit 1
           fi
           if grep -niE "invalid read|invalid write|definitely lost|indirectly lost|uninitialised|uninitialized value|conditional jump|mismatched free" valgrind.log; then
