@@ -40,8 +40,36 @@ jobs:
             TEST_NGINX_BINARY="$HOME/nginx/sbin/nginx" \
             prove -r t/ 2>&1 | tee valgrind.log
 
+      - name: Log in through a real PAM stack under valgrind
+        # The path behind a successful pam_authenticate(), which t/ never
+        # reaches.  nginx runs as a daemon with a master here, so every
+        # process gets a log of its own, and only the errors valgrind
+        # counts are asked for: definite and indirect leaks besides the
+        # memory errors, so that the summary of each log says it.
+        run: |
+          mkdir -p vglog
+          rc=0
+          sudo env PAM_WRAPPER="valgrind --leak-check=full \
+            --errors-for-leak-kinds=definite,indirect \
+            --suppressions=$GITHUB_WORKSPACE/valgrind.suppress \
+            --log-file=$GITHUB_WORKSPACE/vglog/vg.%p" \
+            ci/pam.sh "$HOME/nginx/sbin/nginx" || rc=$?
+          sudo chown -R "$(id -u):$(id -g)" vglog
+          exit "$rc"
+
       - name: No findings allowed
         run: |
+          # no summary at all means valgrind never looked, which is not
+          # the same as valgrind finding nothing
+          if ! grep -q 'ERROR SUMMARY' vglog/* 2>/dev/null; then
+            echo "there is no valgrind summary under vglog/" >&2
+            exit 1
+          fi
+          if grep -lE 'ERROR SUMMARY: [1-9]' vglog/* 2>/dev/null; then
+            cat vglog/* >&2
+            echo "valgrind reported errors under ci/pam.sh, see above" >&2
+            exit 1
+          fi
           if grep -niE "invalid read|invalid write|definitely lost|indirectly lost|uninitialised|uninitialized value|conditional jump|mismatched free" valgrind.log; then
             echo "valgrind reported the lines above" >&2
             exit 1

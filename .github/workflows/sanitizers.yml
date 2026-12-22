@@ -69,6 +69,23 @@ jobs:
             TEST_NGINX_BINARY="$HOME/nginx/sbin/nginx" \
             prove -r t/ 2>&1 | tee sanitizer.log
 
+      - name: Log in through a real PAM stack under the sanitizers
+        # The one run that walks the path behind a successful
+        # pam_authenticate(): the conversation answering a password prompt,
+        # pam_acct_mgmt() and the way out of both.  t/ never gets there.
+        # root, because pam_unix reads /etc/shadow, and the sanitizer
+        # options handed over through env(1), which sudo would drop.  A
+        # report written by root is readable by root alone, so sanlog/ is
+        # handed back before the findings step reads it, also when the
+        # run failed.
+        run: |
+          set -o pipefail
+          rc=0
+          sudo env ASAN_OPTIONS="$ASAN_OPTIONS" UBSAN_OPTIONS="$UBSAN_OPTIONS" \
+            ci/pam.sh "$HOME/nginx/sbin/nginx" 2>&1 | tee -a sanitizer.log ||
+            rc=$?
+          sudo chown -R "$(id -u):$(id -g)" sanlog
+          exit "$rc"
 
       - name: No findings allowed
         # Also after a failed suite, and above all then: a worker that ASan

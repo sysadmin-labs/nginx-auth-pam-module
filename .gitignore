@@ -1,8 +1,10 @@
 # created by the test suite
 t/servroot/
 
-# created by ci/build.sh and ci/reload.sh
+# created by ci/build.sh, ci/reload.sh and ci/pam.sh
 ci-work/
+# created by the valgrind workflow
+vglog/
 # created by the sanitizer workflow
 sanlog/
 sanitizer.log

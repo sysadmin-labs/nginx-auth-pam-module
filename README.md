@@ -6,6 +6,7 @@
 [![A/UBSan][sanitizers-badge]][sanitizers-link]
 [![Valgrind][valgrind-badge]][valgrind-link]
 [![Reload][reload-badge]][reload-link]
+[![PAM][pam-badge]][pam-link]
 [![FreeBSD][freebsd-badge]][freebsd-link]
 
 [build-test-badge]: https://github.com/sysadmin-labs/nginx-auth-pam-module/actions/workflows/build-test.yml/badge.svg
@@ -20,6 +21,8 @@
 [valgrind-link]: https://github.com/sysadmin-labs/nginx-auth-pam-module/actions/workflows/valgrind.yml
 [reload-badge]: https://github.com/sysadmin-labs/nginx-auth-pam-module/actions/workflows/reload.yml/badge.svg
 [reload-link]: https://github.com/sysadmin-labs/nginx-auth-pam-module/actions/workflows/reload.yml
+[pam-badge]: https://github.com/sysadmin-labs/nginx-auth-pam-module/actions/workflows/pam.yml/badge.svg
+[pam-link]: https://github.com/sysadmin-labs/nginx-auth-pam-module/actions/workflows/pam.yml
 [freebsd-badge]: https://github.com/sysadmin-labs/nginx-auth-pam-module/actions/workflows/freebsd.yml/badge.svg
 [freebsd-link]: https://github.com/sysadmin-labs/nginx-auth-pam-module/actions/workflows/freebsd.yml
 
@@ -103,6 +106,19 @@ The suite does not authenticate anybody, which would need a PAM service
 and an account on the machine running it. It asks what nginx accepts, and
 that a request without credentials is refused with this module's realm in
 the challenge.
+
+`ci/pam.sh` does need both, and has to run as root:
+
+```sh
+sudo ci/pam.sh /tmp/nginx-test/sbin/nginx
+```
+
+It logs a user in and checks that a wrong password, an unknown user, a
+locked account, an expired account and a password that has to be changed
+are refused. For that it creates a user `ngxpamtest` and the service
+`/etc/pam.d/nginx-pamtest`, refuses to touch either if it did not create
+it itself, and removes both again when it ends. Nothing else on the
+machine is changed.
 
 ## License
 

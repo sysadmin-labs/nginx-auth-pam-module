@@ -11,6 +11,17 @@
   binaries are mismatched`, taking Build & Test, A/UBSan and Valgrind
   down together.
 
+### Added
+
+- CI: `ci/pam.sh` and the PAM workflow log a real account in through a
+  PAM service of their own, `pam_unix` and nothing else, and check that
+  a wrong password, an unknown user, a locked account, an expired account
+  and a password that has to be changed first are all refused, the last
+  two by `pam_acct_mgmt()` and not by `pam_authenticate()`.  The same run
+  goes through the A/UBSan and Valgrind workflows, which had never seen
+  the path behind a successful `pam_authenticate()` before.  The user and
+  `/etc/pam.d/nginx-pamtest` exist for the length of the run only.
+
 ## 1.6.1
 
 First release from this repository, carrying on from upstream's v1.5.5. It

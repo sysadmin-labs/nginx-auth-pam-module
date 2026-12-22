@@ -1,0 +1,41 @@
+name: PAM
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pam:
+    name: a real account through a real PAM stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # t/ says which configurations are accepted and that a request without
+    # usable credentials is refused before it gets anywhere.  Whether the
+    # right password lets somebody in, and whether an account the system
+    # has locked or expired stays out, needs a user and a PAM service.
+    # ci/pam.sh makes a user and /etc/pam.d/nginx-pamtest for the length of
+    # the run and removes both again; the runner is thrown away afterwards
+    # in any case.
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup
+        with:
+          test-nginx: 'false'
+
+      - name: Build nginx
+        run: |
+          . .github/versions.env
+          ci/build.sh "$NGINX_VERSION" "$HOME/nginx"
+
+      - name: Log in, and be locked out
+        # root, because pam_unix reads /etc/shadow
+        run: sudo ci/pam.sh "$HOME/nginx/sbin/nginx"
