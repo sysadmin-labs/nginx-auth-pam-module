@@ -17,6 +17,7 @@
 # /alive answers with a return and asks nobody anything.  A login is
 # started, the test waits until the PAM stack has been entered, and only
 # then asks /alive.  The time /alive takes is the number this is about.
+# A fourth, /hop/, only passes a request on from one service to the other.
 #
 # pam_authenticate() runs in the worker and does not return before every
 # module of the stack has, so today /alive waits until the login is
@@ -44,8 +45,9 @@
 #
 # pam_exec runs a script in this run's work directory that marks the
 # moment the stack is entered, one line each time, so that the number of
-# PAM transactions one request costs can be counted as well.  No user is needed: pam_permit lets anybody
-# in, and the pam_unix case is asked for a user that does not exist.  A
+# PAM transactions one request costs can be counted as well.  No user is
+# needed: pam_permit lets anybody in, and the pam_unix case is asked for a
+# user that does not exist.  A
 # service file already present and not written by this script stops the
 # run instead of being overwritten.
 
@@ -183,6 +185,12 @@ http {
             auth_pam_service_name "$UNIX";
         }
 
+        location /hop/ {
+            auth_pam              "hop";
+            auth_pam_service_name "$SLOW";
+            try_files             /nothing-here /unix/index.html;
+        }
+
         location = /alive {
             return 200 'alive';
         }
@@ -239,9 +247,9 @@ alive_ms() {
 }
 
 # start_login <name> <location> <user>: a login in the background, code
-# and time written to out/<name>.res.  The file is asked for by its name:
-# a request for the directory is authenticated twice, see below, and
-# would measure two PAM transactions instead of one.
+# and time written to out/<name>.res.  The file is asked for by its name,
+# so that each login is one PAM transaction and nothing else; the request
+# for the directory has a case of its own below.
 start_login() {
 	curl -s -o "$WORK/out/$1.body" -w '%{http_code} %{time_total}\n' \
 		--max-time $((DELAY * 20 + 20)) -u "$3:secret" \
@@ -352,15 +360,40 @@ fi
 echo "--- PAM transactions for a request that ends in an index file ---"
 # The access phase runs again after the internal redirect the index module
 # makes from /slow/ to /slow/index.html, and nginx clears a module's
-# request context on every redirect, so PAM is asked twice: twice the
-# delay, and twice the wait of pam_unix on a wrong password.
+# request context on every redirect.  The module keeps a successful check
+# where the redirect does not clear it, so the stack is entered once.  It
+# used to be entered twice, and the request took twice the delay.
 rm -f "$ENTERED"
-out=$(curl -s -o /dev/null -w '%{http_code} %{time_total}' \
+out=$(curl -s -o "$WORK/out/dir.body" -w '%{http_code} %{time_total}' \
 	--max-time $((DELAY * 20 + 20)) -u somebody:secret \
 	"http://127.0.0.1:$PORT/slow/" || true)
 n=$(grep -c . "$ENTERED" 2>/dev/null || true)
-echo "  ${out%% *} after $(ms "${out#* }") ms, the stack entered $n times"
+echo "  ${out%% *} after $(ms "${out#* }") ms, the stack entered ${n:-0} times"
 row "request for the directory, PAM entered ${n:-0} times" "$(ms "${out#* }")"
+if [ "${out%% *}" != 200 ] || [ "$(cat "$WORK/out/dir.body")" != 'let in' ]; then
+	note "the request for the directory answered \"$out\""
+fi
+if [ "${n:-0}" != 1 ]; then
+	note "a request for the directory entered the PAM stack ${n:-0} times, not once"
+fi
+
+echo "--- a redirect into another service is asked again ---"
+# What is kept holds for the same service and the same credentials only.
+# /hop/ lets anybody in through the slow stack and then sends the request
+# on, by try_files, into /unix/, whose pam_unix knows nobody called
+# somebody.  Carrying the first answer over would let the request in.
+rm -f "$ENTERED"
+out=$(curl -s -o "$WORK/out/hop.body" -w '%{http_code}' \
+	--max-time $((DELAY * 20 + 20)) -u somebody:secret \
+	"http://127.0.0.1:$PORT/hop/x" || true)
+n=$(grep -c . "$ENTERED" 2>/dev/null || true)
+echo "  $out, the stacks entered ${n:-0} times"
+if [ "$out" != 401 ] || grep -q 'let in' "$WORK/out/hop.body"; then
+	note "a redirect from one service into another answered $out, not 401"
+fi
+if [ "${n:-0}" != 2 ]; then
+	note "the two services were entered ${n:-0} times together, not twice"
+fi
 
 echo "--- /alive while pam_unix waits after a wrong password ---"
 i=1

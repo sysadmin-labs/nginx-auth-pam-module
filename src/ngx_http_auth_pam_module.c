@@ -14,10 +14,26 @@
 
 #define NGX_PAM_SERVICE_NAME    "nginx"
 
-/* Module context data */
+/*
+ * A successful check, kept for the rest of the request.  An internal
+ * redirect, such as the index module turning /dir/ into /dir/index.html,
+ * try_files or error_page, runs the access phase again, and nginx clears
+ * every module's request context on the way, so a context alone cannot
+ * carry the result across.  The pool cleanup list survives the redirect,
+ * and ngx_http_realip_module finds its own state there for the same
+ * reason; this does the same.
+ *
+ * The result holds only for the same question: the same service, the
+ * same choice about the PAM environment, and the same user and password.
+ * Anything else is asked again.  The copies are cleared when the request
+ * is freed.
+ */
 typedef struct {
-    ngx_str_t  passwd;
-} ngx_http_auth_pam_ctx_t;
+    ngx_str_t   service;
+    ngx_flag_t  set_pam_env;
+    ngx_str_t   user;
+    ngx_str_t   passwd;
+} ngx_http_auth_pam_passed_t;
 
 /* PAM authinfo */
 typedef struct {
@@ -39,8 +55,13 @@ static ngx_int_t ngx_http_auth_pam_handler(ngx_http_request_t *r);
 
 /* Function that authenticates the user -- is the only function that uses PAM */
 static ngx_int_t ngx_http_auth_pam_authenticate(ngx_http_request_t *r,
-                                                ngx_http_auth_pam_ctx_t *ctx,
-                                                ngx_str_t *passwd, void *conf);
+                                                void *conf);
+
+static ngx_int_t ngx_http_auth_pam_passed(ngx_http_request_t *r,
+    ngx_http_auth_pam_loc_conf_t *alcf);
+static ngx_int_t ngx_http_auth_pam_remember(ngx_http_request_t *r,
+    ngx_http_auth_pam_loc_conf_t *alcf);
+static void ngx_http_auth_pam_forget(void *data);
 
 static ngx_int_t ngx_http_auth_pam_set_realm(ngx_http_request_t *r,
                                              ngx_str_t *realm);
@@ -204,19 +225,12 @@ static ngx_int_t
 ngx_http_auth_pam_handler(ngx_http_request_t *r)
 {
     ngx_int_t  rc;
-    ngx_http_auth_pam_ctx_t  *ctx;
     ngx_http_auth_pam_loc_conf_t  *alcf;
 
     alcf = ngx_http_get_module_loc_conf(r, ngx_http_auth_pam_module);
 
     if (alcf->realm.len == 0) {
         return NGX_DECLINED;
-    }
-
-    ctx = ngx_http_get_module_ctx(r, ngx_http_auth_pam_module);
-
-    if (ctx) {
-        return ngx_http_auth_pam_authenticate(r, ctx, &ctx->passwd, alcf);
     }
 
     /* Decode http auth user and passwd, leaving values on the request */
@@ -230,8 +244,103 @@ ngx_http_auth_pam_handler(ngx_http_request_t *r)
         return NGX_HTTP_INTERNAL_SERVER_ERROR;
     }
 
+    if (r->internal && ngx_http_auth_pam_passed(r, alcf)) {
+        ngx_log_debug1(NGX_LOG_DEBUG_HTTP, r->connection->log, 0,
+                       "PAM: user '%V' already passed for this request",
+                       &r->headers_in.user);
+        return NGX_OK;
+    }
+
     /* Check user & password using PAM */
-    return ngx_http_auth_pam_authenticate(r, ctx, &ctx->passwd, alcf);
+    rc = ngx_http_auth_pam_authenticate(r, alcf);
+
+    if (rc == NGX_OK && ngx_http_auth_pam_remember(r, alcf) != NGX_OK) {
+        return NGX_HTTP_INTERNAL_SERVER_ERROR;
+    }
+
+    return rc;
+}
+
+
+/*
+ * Has this request passed the same check before an internal redirect?
+ */
+static ngx_int_t
+ngx_http_auth_pam_passed(ngx_http_request_t *r,
+    ngx_http_auth_pam_loc_conf_t *alcf)
+{
+    ngx_pool_cleanup_t          *cln;
+    ngx_http_auth_pam_passed_t  *p;
+
+    for (cln = r->pool->cleanup; cln; cln = cln->next) {
+
+        if (cln->handler != ngx_http_auth_pam_forget) {
+            continue;
+        }
+
+        p = cln->data;
+
+        if (p->set_pam_env == alcf->set_pam_env
+            && p->service.len == alcf->service_name.len
+            && ngx_memcmp(p->service.data, alcf->service_name.data,
+                          p->service.len) == 0
+            && p->user.len == r->headers_in.user.len
+            && ngx_memcmp(p->user.data, r->headers_in.user.data,
+                          p->user.len) == 0
+            && p->passwd.len == r->headers_in.passwd.len
+            && ngx_memcmp(p->passwd.data, r->headers_in.passwd.data,
+                          p->passwd.len) == 0)
+        {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+
+static ngx_int_t
+ngx_http_auth_pam_remember(ngx_http_request_t *r,
+    ngx_http_auth_pam_loc_conf_t *alcf)
+{
+    u_char                      *d;
+    ngx_pool_cleanup_t          *cln;
+    ngx_http_auth_pam_passed_t  *p;
+
+    cln = ngx_pool_cleanup_add(r->pool, sizeof(ngx_http_auth_pam_passed_t)
+                                        + r->headers_in.user.len
+                                        + r->headers_in.passwd.len);
+    if (cln == NULL) {
+        return NGX_ERROR;
+    }
+
+    p = cln->data;
+    d = (u_char *) (p + 1);
+
+    /* the service name belongs to the configuration and outlives us */
+    p->service = alcf->service_name;
+    p->set_pam_env = alcf->set_pam_env;
+
+    p->user.len = r->headers_in.user.len;
+    p->user.data = d;
+    d = ngx_cpymem(d, r->headers_in.user.data, p->user.len);
+
+    p->passwd.len = r->headers_in.passwd.len;
+    p->passwd.data = d;
+    ngx_memcpy(d, r->headers_in.passwd.data, p->passwd.len);
+
+    cln->handler = ngx_http_auth_pam_forget;
+
+    return NGX_OK;
+}
+
+
+static void
+ngx_http_auth_pam_forget(void *data)
+{
+    ngx_http_auth_pam_passed_t  *p = data;
+
+    ngx_explicit_memzero(p->user.data, p->user.len + p->passwd.len);
 }
 
 /**
@@ -314,9 +423,7 @@ static void add_request_info_to_pam_env(pam_handle_t *pamh,
 }
 
 static ngx_int_t
-ngx_http_auth_pam_authenticate(ngx_http_request_t *r,
-                               ngx_http_auth_pam_ctx_t *ctx, ngx_str_t *passwd,
-                               void *conf)
+ngx_http_auth_pam_authenticate(ngx_http_request_t *r, void *conf)
 {
     ngx_int_t   rc;
     ngx_http_auth_pam_loc_conf_t  *alcf;
@@ -361,11 +468,8 @@ ngx_http_auth_pam_authenticate(ngx_http_request_t *r,
     pamh = NULL;
 
     /* Initialize PAM */
-    if (alcf->service_name.data == NULL) {
-        service_name = (u_char *) NGX_PAM_SERVICE_NAME;
-    } else {
-        service_name = alcf->service_name.data;
-    }
+    service_name = alcf->service_name.data;
+
     if ((rc = pam_start((const char *) service_name,
                         (const char *) ainfo.username.data,
                         &conv_info,
@@ -470,6 +574,10 @@ ngx_http_auth_pam_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
 
     if (conf->service_name.data == NULL) {
         conf->service_name = prev->service_name;
+    }
+
+    if (conf->service_name.data == NULL) {
+        ngx_str_set(&conf->service_name, NGX_PAM_SERVICE_NAME);
     }
 
     /* By default set_pam_env is off */

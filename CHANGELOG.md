@@ -4,6 +4,22 @@
 
 ### Fixed
 
+- A request for a directory went through PAM twice.  The index module
+  turns `/dir/` into `/dir/index.html` by an internal redirect, the access
+  phase runs again, and nginx clears every module's request context on
+  the way, so the module had nothing to remember the first answer by.
+  Measured with a stack that takes two seconds: 4010 to 4019 ms for the
+  directory, the stack entered twice.  A refusal was not doubled, it ends
+  the request before the redirect.  A successful check is now kept on the
+  request's pool, where the redirect does not clear it, the way
+  `ngx_http_realip_module` keeps its own; it holds for the same service,
+  the same `auth_pam_set_pam_env` and the same user and password only,
+  and its copy of the credentials is cleared when the request is freed.
+  The directory now takes 2007 ms and enters the stack once.
+  `ci/blocking.sh` fails when it is entered more than once, and when a
+  redirect from one service into another is let through on the first
+  one's answer.
+
 - CI: the Test::Nginx cache is now keyed by the Perl build, not just by
   the runner OS.  When the hosted image moved to Ubuntu 26.04 the cached
   `~/perl5` tree was restored against a new interpreter and every test

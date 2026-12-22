@@ -72,9 +72,14 @@ PAM runs in the worker, and a worker that waits for PAM serves nothing
 else meanwhile. A stack that asks a slow server holds every other request
 of that worker for as long, and so does `pam_unix` after a wrong password:
 it waits about two seconds before it answers, unless it is given
-`nodelay`. A request for a directory is authenticated twice, once for the
-directory and once more for its index file. `ci/blocking.sh` measures all
-three.
+`nodelay`. `ci/blocking.sh` measures both.
+
+A request that nginx passes on internally, a directory to its index file
+or a `try_files` fallback, goes through the access phase again. A
+successful check is kept for the rest of the request and PAM is not asked
+a second time, as long as the second location asks the same service with
+the same `auth_pam_set_pam_env` and the request carries the same user and
+password; anything else is checked again.
 
 ## Directives
 
