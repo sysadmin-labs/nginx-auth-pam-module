@@ -61,7 +61,12 @@ location /private/ {
 
 `/etc/pam.d/nginx` decides what counts as a valid account. nginx normally
 runs unprivileged, so a stack that reads `/etc/shadow` will not work
-without help; `pam_unix` through a helper, LDAP or Kerberos will.
+without help; LDAP or Kerberos will. `pam_unix` falls back to its helper
+`unix_chkpwd` when it cannot read `/etc/shadow` itself, and where that
+helper is setuid root, as on Rocky Linux 9, it checks the password of the
+user calling it and nobody else's: an unprivileged worker is refused for
+every account but its own, with `Authentication service cannot retrieve
+authentication info` in the log.
 
 PAM runs in the worker, and a worker that waits for PAM serves nothing
 else meanwhile. A stack that asks a slow server holds every other request
